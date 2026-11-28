@@ -63,7 +63,7 @@ def compose_external_image_turn(
         answer_text=result.natural_answer_text or "",
         raw_items=raw_items,
     )
-    artifacts = presentation.artifacts
+    artifacts = getattr(result, "publication_images", ()) or presentation.artifacts
     selection = getattr(result, "selection", None)
     if selection is not None and governed_result is not None:
         admitted = admit_governed_visual_images(
