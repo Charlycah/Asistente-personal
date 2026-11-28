@@ -4,6 +4,7 @@ import re
 from dataclasses import dataclass
 from enum import StrEnum
 
+from .external_image_presentation import ExternalImagePresentationArtifact
 from .governed_conversational_request_mode import (
     GovernedConversationalRequestMode,
 )
@@ -35,6 +36,7 @@ class AppliedConversationalIntelligenceResult:
     selection: GovernedConversationalSourceSelection | None
     conversational_result: object | None
     natural_answer_text: str | None = None
+    publication_images: tuple[ExternalImagePresentationArtifact, ...] = ()
 
     @property
     def answer_text(self) -> str | None:

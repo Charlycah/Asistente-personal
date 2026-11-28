@@ -13,7 +13,8 @@ from email.utils import parsedate_to_datetime
 from functools import lru_cache
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from app.current_affairs_article import read_public_article
+from app.current_affairs_article import read_public_article, read_public_article_images
+from app.external_image_presentation import ExternalImagePresentationArtifact
 from app.response_presenter import (
     PresentationMode,
     ResponsePresentation,
@@ -549,6 +550,31 @@ class CurrentAffairsRouter:
                 evidence_count=len(shown),
                 reason_code="current_affairs_web_retrieval_completed",
             ),
+        )
+
+    def focused_headline_images(
+        self, session_id: str, subject: str,
+    ) -> tuple[ExternalImagePresentationArtifact, ...]:
+        item = self._focused_headline.get(session_id)
+        if not self.enabled or item is None or self._display_headline(item) != subject:
+            return ()
+        published = item.published_at
+        if published is not None:
+            published = published.astimezone(_argentina_timezone())
+        images = read_public_article_images(
+            subject, item.source, item.url, published_at=published, timeout=4.0,
+        )
+        return tuple(
+            ExternalImagePresentationArtifact.from_raw({
+                "source_id": item.source,
+                "external_id": url,
+                "title": caption,
+                "description": subject,
+                "media_type": "image",
+                "preview_url": url,
+                "verification": "Figura de la publicación seleccionada",
+            })
+            for url, caption in images
         )
 
     def _expand_headline(

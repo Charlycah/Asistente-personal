@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from datetime import datetime
 from html.parser import HTMLParser
 from urllib.error import URLError
 from urllib.parse import urlencode, urljoin, urlsplit
@@ -52,6 +53,8 @@ class _ArticlePage(HTMLParser):
         self.paragraphs: list[str] = []
         self.title = ""
         self.description = ""
+        self.figure_images: list[tuple[str, str]] = []
+        self._figure_depth = 0
         self._article_depth = 0
         self._href = ""
         self._anchor_text: list[str] = []
@@ -61,6 +64,12 @@ class _ArticlePage(HTMLParser):
         attrs = dict(attrs)
         if tag == "article":
             self._article_depth += 1
+        elif tag == "figure" and self._article_depth:
+            self._figure_depth += 1
+        elif tag == "img" and self._figure_depth:
+            src = attrs.get("data-src") or attrs.get("src")
+            if src:
+                self.figure_images.append((src, attrs.get("alt") or ""))
         elif tag == "p" and self._article_depth:
             self._paragraph = []
         elif tag == "a":
@@ -85,13 +94,58 @@ class _ArticlePage(HTMLParser):
         elif tag == "p" and self._paragraph is not None:
             self.paragraphs.append(" ".join("".join(self._paragraph).split()))
             self._paragraph = None
+        elif tag == "figure" and self._figure_depth:
+            self._figure_depth -= 1
         elif tag == "article" and self._article_depth:
             self._article_depth -= 1
+            if not self._article_depth:
+                self._figure_depth = 0
             self._paragraph = None
 
 
 def _title_key(title: str) -> tuple[str, ...]:
     return tuple(re.findall(r"\w+", title.casefold()))
+
+
+def read_public_article_images(
+    title: str, source: str, url: str, *, published_at: datetime | None, timeout: float,
+) -> tuple[tuple[str, str], ...]:
+    """Return figure images from a public publisher page with a matching title."""
+    try:
+        if not _article_host(url):
+            if (
+                urlsplit(url).hostname != "news.google.com"
+                or source.strip().casefold() not in {"la nación", "la nacion", "lanacion.com.ar"}
+                or published_at is None
+            ):
+                return ()
+            folded = unicodedata.normalize("NFKD", title).encode("ascii", "ignore").decode()
+            slug = "-".join(_title_key(folded))
+            date = published_at.strftime("%d%m%Y")
+            url = f"https://www.lanacion.com.ar/el-mundo/{slug}-nid{date}/"
+        article = _ArticlePage()
+        article.feed(_read_page(url, timeout))
+    except (OSError, ValueError, LookupError):
+        return ()
+    page_title = re.sub(r"\s+[-|–]\s+la naci[oó]n\s*$", "", article.title, flags=re.I)
+    if _title_key(page_title) != _title_key(title):
+        return ()
+    images: dict[str, str] = {}
+    for src, alt in article.figure_images:
+        try:
+            preview = urljoin(url, src)
+            parsed = urlsplit(preview)
+            if (
+                parsed.scheme == "https" and parsed.hostname
+                and parsed.username is None and parsed.password is None
+                and parsed.port in {443, None}
+            ):
+                images.setdefault(preview, alt.strip() or title)
+        except ValueError:
+            continue
+        if len(images) == 5:
+            break
+    return tuple(images.items())
 
 
 def read_public_article(
