@@ -13,7 +13,11 @@ from email.utils import parsedate_to_datetime
 from functools import lru_cache
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from app.current_affairs_article import read_public_article, read_public_article_images
+from app.current_affairs_article import (
+    read_escapade_earth_images,
+    read_public_article,
+    read_public_article_images,
+)
 from app.external_image_presentation import ExternalImagePresentationArtifact
 from app.response_presenter import (
     PresentationMode,
@@ -564,15 +568,19 @@ class CurrentAffairsRouter:
         images = read_public_article_images(
             subject, item.source, item.url, published_at=published, timeout=4.0,
         )
+        source = item.source
+        if not images:
+            images = read_escapade_earth_images(subject, timeout=4.0)
+            source = "NASA Science"
         return tuple(
             ExternalImagePresentationArtifact.from_raw({
-                "source_id": item.source,
+                "source_id": source,
                 "external_id": url,
                 "title": caption,
                 "description": subject,
                 "media_type": "image",
                 "preview_url": url,
-                "verification": "Figura de la publicación seleccionada",
+                "verification": f"Figura publicada por {source}",
             })
             for url, caption in images
         )
