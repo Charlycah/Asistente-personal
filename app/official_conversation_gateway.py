@@ -1191,8 +1191,28 @@ class OfficialConversationGateway:
                     if visual.request is not None:
                         request = replace(visual.request, text=text)
                         if AppliedConversationalIntelligence.requires_original_images(subject):
-                            return self._unverified_original_images(
-                                replace(visual, text=text, request=request)
+                            interpretation = replace(visual, text=text, request=request)
+                            registry = getattr(
+                                getattr(getattr(bootstrap, "root", None), "dependencies", None),
+                                "official_capability_registry", None,
+                            )
+                            registration = (
+                                registry.registration_for("knowledge.current_affairs")
+                                if registry is not None else None
+                            )
+                            router = getattr(registration, "interceptor", None)
+                            images = (
+                                router.focused_headline_images(session_id, subject)
+                                if isinstance(router, CurrentAffairsRouter) else ()
+                            )
+                            if not images:
+                                return self._unverified_original_images(interpretation)
+                            return AppliedConversationalIntelligenceResult(
+                                interpretation=interpretation,
+                                selection=None,
+                                conversational_result=None,
+                                natural_answer_text="Te muestro las imágenes de la publicación.",
+                                publication_images=images,
                             )
                         selection, result = self.execute_selected_governed_conversational_query(
                             request
@@ -1897,6 +1917,8 @@ class OfficialConversationGateway:
                 retrieval_performed,
             )
         )
+        if getattr(applied_result, "publication_images", ()):
+            retrieval_performed = network_access_performed = True
         lineage = getattr(conversational_result, "result_id", None)
         if not lineage:
             lineage = f"{session_id}-{self._submitted_turns + 1}"
