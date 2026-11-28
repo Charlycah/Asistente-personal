@@ -9,9 +9,18 @@ from urllib.parse import urlencode, urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 _ARTICLE_HOSTS = frozenset(
-    {"chequeado.com", "lagaceta.com.ar", "lanacion.com.ar", "clarin.com", "pagina12.com.ar"}
+    {"chequeado.com", "lagaceta.com.ar", "lanacion.com.ar", "clarin.com", "pagina12.com.ar", "science.nasa.gov"}
 )
 _MAX_PAGE_BYTES = 2_000_000
+_ESCAPADE_HEADLINE = (
+    "La NASA reveló imágenes inéditas de la Tierra tomadas por dos satélites "
+    "que se dirigen a Marte"
+)
+_ESCAPADE_TITLE = "NASA’s ESCAPADE Captures Parting Images of Earth on Its Way to Mars"
+_ESCAPADE_URL = (
+    "https://science.nasa.gov/blogs/escapade/2026/11/23/"
+    "nasas-escapade-captures-parting-images-of-earth-on-its-way-to-mars/"
+)
 
 
 def _article_host(url: str) -> str:
@@ -47,14 +56,18 @@ def _read_page(url: str, timeout: float) -> str:
 
 
 class _ArticlePage(HTMLParser):
-    def __init__(self) -> None:
+    def __init__(self, *, image_container: str = "article") -> None:
         super().__init__()
+        self.image_container = image_container
+        self._inside_main = False
         self.links: list[tuple[str, str]] = []
         self.paragraphs: list[str] = []
         self.title = ""
         self.description = ""
         self.figure_images: list[tuple[str, str]] = []
         self._figure_depth = 0
+        self._figure_start = 0
+        self._caption: list[str] | None = None
         self._article_depth = 0
         self._href = ""
         self._anchor_text: list[str] = []
@@ -62,10 +75,18 @@ class _ArticlePage(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
-        if tag == "article":
+        if tag == "main":
+            self._inside_main = True
+        elif tag == "article":
             self._article_depth += 1
-        elif tag == "figure" and self._article_depth:
+        elif tag == "figure" and (
+            self._article_depth or (self.image_container == "main" and self._inside_main)
+        ):
+            if not self._figure_depth:
+                self._figure_start = len(self.figure_images)
             self._figure_depth += 1
+        elif tag == "figcaption" and self._figure_depth:
+            self._caption = []
         elif tag == "img" and self._figure_depth:
             src = attrs.get("data-src") or attrs.get("src")
             if src:
@@ -82,18 +103,30 @@ class _ArticlePage(HTMLParser):
                 self.description = attrs.get("content") or ""
 
     def handle_data(self, data):
+        if self._caption is not None:
+            self._caption.append(data)
         if self._href:
             self._anchor_text.append(data)
         if self._paragraph is not None:
             self._paragraph.append(data)
 
     def handle_endtag(self, tag):
-        if tag == "a" and self._href:
+        if tag == "main":
+            self._inside_main = False
+            self._figure_depth = 0
+        elif tag == "a" and self._href:
             self.links.append((self._href, " ".join("".join(self._anchor_text).split())))
             self._href = ""
         elif tag == "p" and self._paragraph is not None:
             self.paragraphs.append(" ".join("".join(self._paragraph).split()))
             self._paragraph = None
+        elif tag == "figcaption" and self._caption is not None:
+            caption = " ".join("".join(self._caption).split())
+            if self.image_container == "main" and caption:
+                for index in range(self._figure_start, len(self.figure_images)):
+                    src, alt = self.figure_images[index]
+                    self.figure_images[index] = (src, caption)
+            self._caption = None
         elif tag == "figure" and self._figure_depth:
             self._figure_depth -= 1
         elif tag == "article" and self._article_depth:
@@ -130,6 +163,34 @@ def read_public_article_images(
     page_title = re.sub(r"\s+[-|–]\s+la naci[oó]n\s*$", "", article.title, flags=re.I)
     if _title_key(page_title) != _title_key(title):
         return ()
+    return _figure_previews(article, url, title)
+
+
+def read_escapade_earth_images(
+    headline: str, *, timeout: float,
+) -> tuple[tuple[str, str], ...]:
+    """Resolve the verified ESCAPADE headline to NASA's original Earth images."""
+    if _title_key(headline) != _title_key(_ESCAPADE_HEADLINE):
+        return ()
+    try:
+        article = _ArticlePage(image_container="main")
+        article.feed(_read_page(_ESCAPADE_URL, timeout))
+    except (OSError, ValueError, LookupError):
+        return ()
+    page_title = re.sub(r"\s+[-|–]\s+NASA(?: Science)?\s*$", "", article.title, flags=re.I)
+    if _title_key(page_title) != _title_key(_ESCAPADE_TITLE):
+        return ()
+    return tuple(
+        (url, caption)
+        for url, caption in _figure_previews(article, _ESCAPADE_URL, "")
+        if re.search(r"\b(?:visible.light|infrared)\b", caption, re.I)
+        and re.search(r"\bearth\b", caption, re.I)
+    )
+
+
+def _figure_previews(
+    article: _ArticlePage, url: str, title: str,
+) -> tuple[tuple[str, str], ...]:
     images: dict[str, str] = {}
     for src, alt in article.figure_images:
         try:
