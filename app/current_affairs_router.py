@@ -570,7 +570,7 @@ class CurrentAffairsRouter:
         )
         source = item.source
         if not images:
-            images = read_escapade_earth_images(subject, timeout=4.0)
+            images = read_escapade_earth_images(subject, timeout=8.0)
             source = "NASA Science"
         return tuple(
             ExternalImagePresentationArtifact.from_raw({
