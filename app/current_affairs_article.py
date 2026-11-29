@@ -85,7 +85,15 @@ class _ArticlePage(HTMLParser):
             if not self._figure_depth:
                 self._figure_start = len(self.figure_images)
             self._figure_depth += 1
-        elif tag == "figcaption" and self._figure_depth:
+        elif tag == "figcaption" and (
+            self._figure_depth
+            or (
+                self.image_container == "main"
+                and self._inside_main
+                and self._figure_start < len(self.figure_images)
+                and "hds-caption" in (attrs.get("class") or "").split()
+            )
+        ):
             self._caption = []
         elif tag == "img" and self._figure_depth:
             src = attrs.get("data-src") or attrs.get("src")
@@ -126,6 +134,7 @@ class _ArticlePage(HTMLParser):
                 for index in range(self._figure_start, len(self.figure_images)):
                     src, alt = self.figure_images[index]
                     self.figure_images[index] = (src, caption)
+                self._figure_start = len(self.figure_images)
             self._caption = None
         elif tag == "figure" and self._figure_depth:
             self._figure_depth -= 1
