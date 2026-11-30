@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import json
 import re
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+from html import unescape
 from html.parser import HTMLParser
 from urllib.error import URLError
 from urllib.parse import urlencode, urljoin, urlsplit
@@ -99,7 +102,9 @@ class _ArticlePage(HTMLParser):
             src = attrs.get("data-src") or attrs.get("src")
             if src:
                 self.figure_images.append((src, attrs.get("alt") or ""))
-        elif tag == "p" and self._article_depth:
+        elif tag == "p" and (
+            self._article_depth or (self.image_container == "main" and self._inside_main)
+        ):
             self._paragraph = []
         elif tag == "a":
             self._href = attrs.get("href") or ""
@@ -216,6 +221,89 @@ def _figure_previews(
         if len(images) == 5:
             break
     return tuple(images.items())
+
+
+def search_nasa_science(
+    topic: str, *, timeout: float,
+) -> tuple[tuple[str, str, str], ...]:
+    """Find relevant excerpts using NASA Science's own search."""
+    query = re.sub(r"^(?:c[oó]mo|qu[eé])\s+(?:va a ser|ser[aá]|es)\s+", "", topic, flags=re.I)
+    query = re.sub(r"^(?:el|la|los|las)\s+", "", query, flags=re.I)
+    translations = {
+        "luna": "moon", "lunar": "lunar", "tierra": "earth",
+        "júpiter": "jupiter", "satélites": "satellites", "satélite": "satellite",
+        "misiones": "missions", "misión": "mission", "fotos": "images",
+        "imágenes": "images", "telescopio": "telescope", "base": "base",
+    }
+    filler = {
+        "a", "al", "cómo", "con", "cuál", "cuáles", "de", "del", "el", "en",
+        "es", "hay", "la", "las", "los", "mandó", "mando", "nuevas", "nuevos",
+        "para", "qué", "que", "se", "si", "sobre", "un", "una", "y",
+    }
+    query = re.sub(
+        r"\bsat[ée]lites\s+(?:que\s+)?(?:mand[oó]|envi[oó]|lanz[oó])\b",
+        "spacecraft sent", query, flags=re.I,
+    )
+    query = re.sub(r"\bbase\s+(?:en\s+la\s+luna|lunar)\b", "lunar base", query, flags=re.I)
+    words = _title_key(query)
+    query = " ".join(translations.get(word, word) for word in words if word not in filler)
+    if not query:
+        return ()
+    search_url = "https://science.nasa.gov/wp-json/wp/v2/search?" + urlencode(
+        {"search": query.replace("spacecraft sent", "spacecraft"), "per_page": 8}
+    )
+    try:
+        results = json.loads(_read_page(search_url, timeout))
+    except (OSError, ValueError, LookupError):
+        return ()
+    if not isinstance(results, list):
+        return ()
+
+    terms = set(_title_key(query))
+    equivalents = {
+        "moon": {"moon", "lunar"},
+        "spacecraft": {"spacecraft", "probe", "probes", "mission", "missions"},
+        "sent": {"sent", "launched", "flew", "orbited", "traveled", "travelled", "arrived", "entered"},
+        "images": {"images", "image", "photos", "photo"},
+    }
+
+    def read_candidate(result: object) -> tuple[str, str, str] | None:
+        if not isinstance(result, dict):
+            return None
+        url, title = result.get("url"), result.get("title")
+        if not isinstance(url, str) or not isinstance(title, str):
+            return None
+        try:
+            if _article_host(url) != "science.nasa.gov":
+                return None
+            page = _ArticlePage(image_container="main")
+            page.feed(_read_page(url, timeout))
+        except (OSError, ValueError, LookupError):
+            return None
+        if not page.title:
+            return None
+        for paragraph in (*page.paragraphs, page.description):
+            sentences = re.split(r"(?<=[.!?])\s+", paragraph)
+            for index, sentence in enumerate(sentences):
+                if "sent" in terms and index:
+                    sentence = sentences[index - 1] + " " + sentence
+                words = sentence.split()
+                sentence_terms = set(_title_key(sentence))
+                if "lunar base" in query and not re.search(
+                    r"\b(?:lunar base|moon base|base on the moon|base camp)\b",
+                    sentence, re.I,
+                ):
+                    continue
+                if len(words) >= 8 and all(
+                    sentence_terms & equivalents.get(term, {term}) for term in terms
+                ):
+                    excerpt = " ".join(words[:25]) + ("…" if len(words) > 25 else "")
+                    return unescape(title), url, excerpt
+        return None
+
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        found = executor.map(read_candidate, results[:8])
+        return tuple(result for result in found if result is not None)[:3]
 
 
 def read_public_article(

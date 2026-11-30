@@ -17,6 +17,7 @@ from app.current_affairs_article import (
     read_escapade_earth_images,
     read_public_article,
     read_public_article_images,
+    search_nasa_science,
 )
 from app.external_image_presentation import ExternalImagePresentationArtifact
 from app.response_presenter import (
@@ -160,6 +161,23 @@ class GoogleNewsRSSClient:
 
 class CurrentAffairsRouter:
     """Routes changing facts to fresh web retrieval instead of model memory."""
+
+    _NASA_SCIENCE_QUERY = re.compile(
+        r"^[\s¿¡]*(?:roby[\s,:]+)?(?:por favor[,\s]+)?"
+        r"(?:busc[aá](?:me)?|consult[aá]|investig[aá]|averigu[aá]|decime|contame|fijate)"
+        r"\s+(?:(?:solo|s[oó]lamente|[uú]nicamente)\s+)?(?:en\s+)?"
+        r"(?:nasa\s+science|science\.nasa\.gov)\b"
+        r"[\s,:¿¡]*(?:sobre\s+)?(?P<topic>.*)$",
+        re.IGNORECASE,
+    )
+
+    _NASA_SCIENCE_SUFFIX = re.compile(
+        r"^[\s¿¡]*(?:roby[\s,:]+)?"
+        r"(?:busc[aá](?:me)?|consult[aá]|investig[aá]|averigu[aá]|decime|contame|fijate)"
+        r"\s+(?P<topic>.+?)\s+(?:(?:solo|s[oó]lamente|[uú]nicamente)\s+)?"
+        r"en\s+(?:nasa\s+science|science\.nasa\.gov)[\s.!?]*$",
+        re.IGNORECASE,
+    )
 
     _RECENCY = re.compile(
         r"\b(hoy|ahora|actual(?:es|idad|mente)?|reciente(?:s|mente)?|"
@@ -398,6 +416,14 @@ class CurrentAffairsRouter:
             r"\bmoticia(s?)\b", r"noticia\1", request.text.strip(), flags=re.IGNORECASE
         )
 
+        nasa_request = self._NASA_SCIENCE_QUERY.fullmatch(
+            original_text
+        ) or self._NASA_SCIENCE_SUFFIX.fullmatch(original_text)
+        if nasa_request:
+            return self._answer_from_nasa_science(
+                request.session_id, nasa_request["topic"].strip(" ¿?¡!.,")
+            )
+
         expansion = self._EXPAND_HEADLINE.match(original_text)
         if expansion and self.handles_headline_followup(request):
             if request.session_id not in self._shown_headlines:
@@ -553,6 +579,40 @@ class CurrentAffairsRouter:
             origin=ResponseOriginMetadata.web_recent(
                 evidence_count=len(shown),
                 reason_code="current_affairs_web_retrieval_completed",
+            ),
+        )
+
+    def _answer_from_nasa_science(
+        self, session_id: str, topic: str,
+    ) -> GovernedOperationalInterception:
+        self._last_by_session.pop(session_id, None)
+        if not self.enabled or not topic:
+            return GovernedOperationalInterception(
+                response_text=(
+                    "Decime qué querés buscar en NASA Science."
+                    if self.enabled else "La búsqueda web está desactivada."
+                ),
+                rationale="nasa_science_search_unavailable",
+            )
+        results = search_nasa_science(topic, timeout=8.0)
+        if not results:
+            return GovernedOperationalInterception(
+                response_text="No pude verificar información sobre esa consulta en NASA Science.",
+                rationale="nasa_science_no_verified_results",
+                origin=ResponseOriginMetadata.abstained_web(
+                    reason_code="nasa_science_no_verified_results",
+                ),
+            )
+        self._last_by_session[session_id] = tuple(
+            CurrentAffairsItem(title, "NASA Science", url) for title, url, _ in results
+        )
+        lines = ["Encontré estos pasajes en NASA Science:"]
+        lines.extend(f"- {title}\n  «{excerpt}»\n  {url}" for title, url, excerpt in results)
+        return GovernedOperationalInterception(
+            response_text="\n".join(lines),
+            rationale="nasa_science_search_completed",
+            origin=ResponseOriginMetadata.web_recent(
+                evidence_count=len(results), reason_code="nasa_science_search_completed",
             ),
         )
 
